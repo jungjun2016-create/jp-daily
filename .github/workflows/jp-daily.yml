@@ -1,0 +1,113 @@
+name: JP Daily 빌드
+
+on:
+  # 정시 실행(평일 16:10 KST, 도쿄 마감 40분 뒤)은 외부 스케줄러(cron-job.org)가 GitHub API로 이 워크플로를 호출해서 맡는다.
+  # GitHub 자체 cron(아래 schedule)은 수 시간씩 밀리는 일이 잦아 '예비'로만 둔다.
+  # 같은 날 두 번째 호출부터는 guard.py 가 빌드를 건너뛰고, 마지막 데이터로 배포만 다시 한다(배포 실패 자동 복구).
+  workflow_dispatch:
+    inputs:
+      force:
+        description: '오늘 이미 갱신됐어도 다시 빌드'
+        type: boolean
+        default: false
+      force_details:
+        description: '기업 상세(재무) 캐시 전체 재수집'
+        type: boolean
+        default: false
+  schedule:
+    - cron: '23 7 * * 1-5'   # 16:23 KST 월~금 (예비)
+    - cron: '13 8 * * 1-5'   # 17:13 KST 월~금 (예비)
+    - cron: '13 22 * * 1-5'  # 다음 날 07:13 KST (예비)
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: jp-daily
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 중복 실행 판정
+        id: guard
+        env:
+          FORCE: ${{ github.event.inputs.force }}
+        run: python3 guard.py >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-python@v5
+        if: steps.guard.outputs.skip != 'true'
+        with:
+          python-version: '3.12'
+
+      - name: 일봉 캐시 복원
+        if: steps.guard.outputs.skip != 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: .cache
+          key: jpdaily-hist-${{ github.run_id }}
+          restore-keys: jpdaily-hist-
+
+      - name: 데이터 수집 · 페이지 빌드
+        if: steps.guard.outputs.skip != 'true'
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          FORCE: ${{ github.event.inputs.force }}
+          FORCE_DETAILS: ${{ github.event.inputs.force_details }}
+          MIN_MCAP_JPY: ${{ vars.MIN_MCAP_JPY }}
+          PYTHONUNBUFFERED: '1'
+        run: python3 build.py
+
+      - name: 일봉 캐시 저장
+        if: always() && steps.guard.outputs.skip != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: .cache
+          key: jpdaily-hist-${{ github.run_id }}
+
+      - name: 데이터 커밋
+        if: steps.guard.outputs.skip != 'true'
+        run: |
+          git config user.name  "jp-daily-bot"
+          git config user.email "jp-daily-bot@users.noreply.github.com"
+          git add -A data
+          if git diff --staged --quiet; then echo "변경 없음"; exit 0; fi
+          git commit -q -m "데이터 갱신 $(TZ=Asia/Seoul date '+%Y-%m-%d %H:%M KST')"
+          for i in 1 2 3; do git push && break; git pull --rebase -q || true; sleep 5; done
+
+      - name: 사이트 조립 (커밋된 최신 데이터)
+        run: |
+          git pull -q --rebase || true
+          python3 assemble.py
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: github-pages
+      url: ${{ steps.d2.outputs.page_url || steps.d1.outputs.page_url }}
+    steps:
+      - name: Pages 배포
+        id: d1
+        continue-on-error: true
+        uses: actions/deploy-pages@v4
+
+      - name: 배포 재시도 대기
+        if: steps.d1.outcome == 'failure'
+        run: sleep 90
+
+      - name: Pages 배포 (재시도)
+        id: d2
+        if: steps.d1.outcome == 'failure'
+        uses: actions/deploy-pages@v4
