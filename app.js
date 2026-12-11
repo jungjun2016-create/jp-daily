@@ -75,9 +75,9 @@ function renderMeta() {
   b.className = 'banner';
   if (S.isArchive) { b.className = 'banner warn'; b.textContent = `과거 리포트(${m.session} 세션)를 보고 있습니다. 상세 재무는 현재 캐시 기준입니다.`; return; }
   const nowKst = new Date(Date.now() + 9 * 3600e3);
-  // 평일 16:50 KST 이후인데 오늘 마감(15:45) 이후 빌드가 없으면 지연 (휴장일도 빌드는 한 번 돈다)
-  const cut = Date.UTC(nowKst.getUTCFullYear(), nowKst.getUTCMonth(), nowKst.getUTCDate(), 16, 50) - 9 * 3600e3;
-  const ready = cut - 65 * 60e3;
+  // 평일 17:00 KST 이후인데 오늘 마감(15:45) 이후 빌드가 없으면 지연 (휴장일도 빌드는 한 번 돈다)
+  const cut = Date.UTC(nowKst.getUTCFullYear(), nowKst.getUTCMonth(), nowKst.getUTCDate(), 17, 0) - 9 * 3600e3;
+  const ready = cut - 75 * 60e3;
   const wd = nowKst.getUTCDay();
   const shouldBeFresh = Date.now() > cut && wd >= 1 && wd <= 5;
   if (ageH > 80 || (ageH > 30 && wd >= 2 && wd <= 5) || (shouldBeFresh && built.getTime() < ready)) {
@@ -306,7 +306,7 @@ function renderFoot() {
   <span class="src-tag ai">Claude 요약</span> 표시는 AI가 출처를 근거로 정리한 문장이며, 나머지 수치는 원천 데이터 그대로입니다.</div>
   <details class="st" style="margin-top:8px"><summary>데이터 상태 (빌드 ${m.elapsed}s${m.run && m.repo ? ` · <a href="https://github.com/${esc(m.repo)}/actions/runs/${esc(m.run)}" target="_blank" rel="noopener">실행 로그</a>` : ''})</summary>
   <div>${Object.entries(st).map(([k, v]) => `${esc(k)}: ${esc(Array.isArray(v) ? v.join(' / ') : v)}`).join('<br>')}</div></details>
-  <div style="margin-top:8px">평일 16:10 KST(도쿄 마감 40분 뒤, 예비 16:40) 자동 갱신. 투자 판단의 참고 자료이며 정확성을 보장하지 않습니다.</div>`;
+  <div style="margin-top:8px">평일 16:20 KST 자동 갱신(도쿄 마감 15:30의 50분 뒤, 예비 실행 16:43·17:23). 투자 판단의 참고 자료이며 정확성을 보장하지 않습니다.</div>`;
 }
 function renderThemeFilter() {
   const sel = $('#fTheme'), cur = sel.value;
