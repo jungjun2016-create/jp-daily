@@ -164,3 +164,45 @@ def translate_titles(titles):
         except Exception as e:
             print(f'  제목 번역 실패: {e}')
     return out, usage
+
+
+SYS_NAMES = """너는 한국 증권사 리서치센터에서 일본 상장사 이름의 한글 표기를 정하는 담당자다.
+규칙
+1. 한국 언론·증권가에 굳어진 표기가 있으면 그대로 쓴다 (도요타자동차, 소니그룹, 닌텐도, 미쓰비시UFJ파이낸셜그룹).
+2. 없으면 고유명 부분은 일본어 발음을 국립국어원 일본어 표기법으로 적는다 (つ→쓰, 장음은 적지 않음, 어두 か·た행은 가·다행: 다케다, 가와사키, 東京→도쿄, 九州→규슈).
+3. 업종·형태를 뜻하는 한자어는 한국 한자음으로 읽는다: 自動車→자동차, 電機·電気→전기, 重工業→중공업, 製作所→제작소, 商事→상사, 銀行→은행, 証券→증권, 不動産→부동산, 電力→전력, 鉄道→철도, 薬品→약품, 製薬→제약, 化学→화학, 建設→건설, 工業→공업, 防災→방재, 通信→통신.
+4. 가타카나 영어 단어는 한국에서 쓰는 외래어로 적는다 (ホールディングス→홀딩스, グループ→그룹, フィナンシャル→파이낸셜, オープンハウス→오픈하우스). 로마자 사명은 한국어 발음으로 적고(ANYCOLOR→애니컬러), TDK·JR·SG 같은 알파벳 약어만 그대로 둔다.
+5. 株式会社, Co., Ltd., Inc. 같은 법인 표시는 뺀다. 띄어 쓰지 않는다.
+6. 설명·괄호·원문 없이 한글명만 낸다."""
+
+
+def translate_names(items, examples=(), batch=80, workers=3):
+    """items: [{t, jn, en}] → ({t: 한글명}, usage). examples: [(일본어명, 한글명)] — 기존 사전 표기를 따라가게 한다."""
+    import re as _re
+    from concurrent.futures import ThreadPoolExecutor
+    ex = '\n'.join(f'- {a} → {b}' for a, b in list(examples)[:60])
+    sysmsg = SYS_NAMES + ('\n\n이미 쓰고 있는 표기 (이 스타일을 따른다)\n' + ex if ex else '')
+    parts = [items[i:i + batch] for i in range(0, len(items), batch)]
+
+    def work(part):
+        user = ('아래 종목의 한글명을 정해라. 일본어명이 없으면 영문명으로 판단한다. '
+                '출력은 <json>{"코드": "한글명", ...}</json> 하나만.\n\n'
+                + '\n'.join(f"{it['t']} | {it.get('jn') or '-'} | {it.get('en') or '-'}" for it in part))
+        try:
+            text, _, u = call(MODEL_FAST, sysmsg, user, max_tokens=6000)
+            return _json_from(text), u
+        except Exception as e:
+            print(f'  종목명 번역 실패: {e}')
+            return {}, {'in': 0, 'out': 0}
+
+    out, usage = {}, {'in': 0, 'out': 0}
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        for j, u in pool.map(work, parts):
+            usage['in'] += u.get('in', 0); usage['out'] += u.get('out', 0)
+            for k, v in (j or {}).items():
+                if not isinstance(v, str):
+                    continue
+                v = _re.sub(r'\s*\(.*?\)\s*', '', v).strip()
+                if 0 < len(v) <= 40 and _re.search(r'[가-힣]', v):
+                    out[str(k).strip()] = v
+    return out, usage

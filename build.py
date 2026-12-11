@@ -22,7 +22,7 @@ import fin      # noqa: E402
 import llm      # noqa: E402
 import market   # noqa: E402
 import news     # noqa: E402
-from themes import THEMES, THEME_NAME, THEME_ETF, EXTRA_ETFS  # noqa: E402
+from themes import THEMES, THEME_NAME, THEME_ETF, EXTRA_ETFS, NAMES  # noqa: E402
 
 ROOT = os.path.dirname(os.path.abspath(__file__))   # 모든 파일이 레포 최상위에 있는 평면 구조
 DATA = os.path.join(ROOT, 'data')
@@ -37,7 +37,9 @@ MIN_MCAP = float(os.environ.get('MIN_MCAP_JPY') or 1.5e11)        # 시총 하�
 MOVER_MCAP = float(os.environ.get('MOVER_MIN_MCAP_JPY') or 3e11)  # 급등락 표 하한 (엔)
 DETAIL_BUDGET = int(os.environ.get('DETAIL_BUDGET_SEC') or 900)
 DETAIL_MAX_AGE = int(os.environ.get('DETAIL_MAX_AGE_DAYS') or 45)
-LLM_MAX_BM = int(os.environ.get('LLM_MAX_BM') or 120)
+LLM_MAX_BM = int(os.environ.get('LLM_MAX_BM') or 200)
+LLM_MAX_NAMES = int(os.environ.get('LLM_MAX_NAMES') or 1500)
+NAMES_KO = os.path.join(DATA, 'names_ko.json')
 LLM_MAX_TITLES = int(os.environ.get('LLM_MAX_TITLES') or 160)
 FORCE_DETAILS = '--force-details' in sys.argv or os.environ.get('FORCE_DETAILS') == 'true'
 
@@ -76,9 +78,44 @@ def step(name, fn, status, default=None):
         return default
 
 
+def fill_ko_names(rows, status):
+    """사전(themes.NAMES)에 없는 종목의 한글명 — Claude 음역을 data/names_ko.json 에 캐시해 재사용.
+    일본어명(없으면 영문명)이 바뀌었을 때만 다시 만든다."""
+    cache = jload(NAMES_KO, {}) or {}
+    src = lambda r: r.get('jn') or r.get('ename') or r['n']
+    todo, hit = [], 0
+    for r in rows:
+        if r.get('ko'):
+            continue
+        c = cache.get(r['t'])
+        if c and c.get('ko') and c.get('src') == src(r):
+            r['ko'], r['kx'] = c['ko'], 1
+            hit += 1
+        else:
+            todo.append(r)
+    new = 0
+    if todo and llm.enabled():
+        todo.sort(key=lambda r: -(r.get('mc') or 0))
+        todo = todo[:LLM_MAX_NAMES]
+        ex = [(v[2].split('|')[0], v[1]) for v in NAMES.values() if v[2]]
+        res, u = llm.translate_names([{'t': r['t'], 'jn': r.get('jn'), 'en': r.get('ename') or r['n']} for r in todo], ex)
+        for r in todo:
+            v = res.get(r['t'])
+            if v:
+                r['ko'], r['kx'] = v, 1
+                cache[r['t']] = {'ko': v, 'src': src(r)}
+                new += 1
+        status['llm_names'] = f"새로 {new}/{len(todo)}건 (입력 {u['in']:,} / 출력 {u['out']:,} 토큰)"
+        jdump(cache, NAMES_KO, pretty=True)
+    dict_n = sum(1 for r in rows if r.get('ko') and not r.get('kx'))
+    status['names'] = (status.get('names', '').split(' · 한글명')[0]
+                       + f" · 한글명 {sum(1 for r in rows if r.get('ko'))}/{len(rows)} (사전 {dict_n} + Claude 음역 {hit + new})")
+    return new
+
+
 def item(r):
     """리스트/상세 공통 행."""
-    return {'t': r['t'], 'n': r.get('ename') or r['n'], 'ko': r.get('ko'), 'jn': r.get('jn'), 'th': r['th'], 'mc': rnd(r.get('mc'), 0), 'mck': r.get('mck'),
+    return {'t': r['t'], 'n': r.get('ename') or r['n'], 'ko': r.get('ko'), 'kx': r.get('kx'), 'jn': r.get('jn'), 'th': r['th'], 'mc': rnd(r.get('mc'), 0), 'mck': r.get('mck'),
             'pe': r.get('pe'), 'fpe': r.get('fpe'), 'dy': r.get('dy'), 'c': rnd(r['c'], 2), 'ch': rnd(r.get('ch')),
             'r1w': rnd(r.get('r1w'), 1), 'r1m': rnd(r.get('r1m'), 1), 'r3m': rnd(r.get('r3m'), 1),
             'ytd': rnd(r.get('ytd'), 1), 'offhi': rnd(r.get('offhi'), 1), 'hi52': rnd(r.get('hi52v')),
@@ -132,6 +169,7 @@ def main():
     approx_n = sum(1 for r in rows if r['approx'])
     status['approx'] = f'{approx_n}/{len(rows)}종목 근사 판정' if approx_n else '전 종목 일봉 기준 판정'
     by_t = {r['t']: r for r in rows}
+    step('한글 종목명 (Claude 음역)', lambda: fill_ko_names(rows, status), status, default=0)
 
     def pick(flag):
         return sorted([r for r in rows if r[flag]], key=lambda r: -(r.get('mc') or 0))
@@ -159,7 +197,7 @@ def main():
                        'avg': rnd(cap_avg), 'nh52': sum(r['nh52'] for r in mem), 'nl52': sum(r['nl52'] for r in mem),
                        'nh60': sum(r['nh60'] for r in mem), 'nl60': sum(r['nl60'] for r in mem),
                        'top': [r['t'] for r in mv[:8]],
-                       'top_d': [{'t': r['t'], 'n': r.get('ename') or r['n'], 'ko': r.get('ko'), 'ch': rnd(r['ch']),
+                       'top_d': [{'t': r['t'], 'n': r.get('ename') or r['n'], 'ko': r.get('ko'), 'kx': r.get('kx'), 'ch': rnd(r['ch']),
                                   'mck': r.get('mck')}
                                  for r in mv[:8]]})
     for t in themes:
@@ -212,6 +250,7 @@ def main():
         r = by_t.get(t) or {}
         d['name'] = d.get('profile', {}).get('name') or r.get('ename') or r.get('n')
         d['ko'] = r.get('ko')
+        d['kx'] = r.get('kx')
         d['jn'] = r.get('jn')
         d['th'] = r.get('th')
         d['ind'] = r.get('ind')
@@ -244,7 +283,12 @@ def main():
     src_cnt = {}
     for f in os.listdir(CO):
         if f.endswith('.json'):
-            sname = ((jload(os.path.join(CO, f), {}) or {}).get('src') or '없음').split(' (')[0]
+            d = jload(os.path.join(CO, f), {}) or {}
+            r = by_t.get(f[:-5])
+            if r and r.get('ko') and (d.get('ko'), d.get('kx')) != (r.get('ko'), r.get('kx')):
+                d['ko'], d['kx'] = r.get('ko'), r.get('kx')       # 한글명이 새로 생긴 기존 상세 파일도 맞춘다
+                jdump(d, os.path.join(CO, f))
+            sname = (d.get('src') or '없음').split(' (')[0]
             src_cnt[sname] = src_cnt.get(sname, 0) + 1
     status['details_src'] = ', '.join(f'{k} {v}' for k, v in sorted(src_cnt.items(), key=lambda x: -x[1]))
 
@@ -263,6 +307,8 @@ def main():
                 if pr.get('bm_h') == h and pr.get('bm_kr') and pr.get('bm_v') == llm.BM_VERSION:
                     continue
                 cands.append((t, d, en, h))
+            first = {r['t'] for k in ('nh52', 'nl52', 'nh60', 'nl60') for r in L[k]} | {r['t'] for k in movers for r in movers[k]}
+            cands.sort(key=lambda c: (c[0] not in first, -((by_t.get(c[0]) or {}).get('mc') or 0)))   # 신고가·신저가·급등락 종목 먼저
             cands = cands[:LLM_MAX_BM]
             parts = [cands[i:i + 5] for i in range(0, len(cands), 5)]
 
